@@ -2,9 +2,11 @@
 
 figma.showUI(__html__)
 
-figma.ui.resize(300, 340)
+figma.ui.resize(300, 384)
 
 let pendingExportCount: number | null = null
+const settingsKey = 'exportSettings'
+let pendingSettings = Promise.resolve()
 
 const postSelectionChange = () => {
   const selection = figma.currentPage.selection
@@ -19,6 +21,31 @@ postSelectionChange()
 figma.on('selectionchange', postSelectionChange)
 
 figma.ui.onmessage = async (msg) => {
+  if (msg.type === 'load-settings') {
+    try {
+      const settings = await figma.clientStorage.getAsync(settingsKey)
+      figma.ui.postMessage({ type: 'settings-loaded', settings })
+    } catch {
+      figma.notify('Could not load export settings')
+    }
+    return
+  }
+
+  if (msg.type === 'save-settings') {
+    // A slow write must not undo a later change or a request to forget settings.
+    pendingSettings = pendingSettings.then(async () => {
+      if (msg.settings === null) {
+        await figma.clientStorage.deleteAsync(settingsKey)
+      } else {
+        const { format, compressionLevel, exportScale, disableSuffix } = msg.settings
+        await figma.clientStorage.setAsync(settingsKey, { format, compressionLevel, exportScale, disableSuffix })
+      }
+    }).catch(() => {
+      figma.notify(msg.settings === null ? 'Could not forget export settings' : 'Could not save export settings')
+    })
+    return pendingSettings
+  }
+
   if (msg.type === 'export-complete') {
     if (pendingExportCount !== null) {
       figma.notify(`Exported ${pendingExportCount} file${pendingExportCount > 1 ? 's' : ''}`)

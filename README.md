@@ -14,6 +14,7 @@ Small Image Compressor is a Figma plugin that exports selected images and compre
 - Show output size and processing time for `None`; show size change and processing time for compressed exports
 - Bundle multi-file exports into a ZIP archive
 - Add scale and compression suffixes by default, with a `Disable Suffix` option
+- Turn on `Remember Settings` to keep the format, compression level, scale, and suffix preference on this device. Turn it off to clear the saved settings without changing the current export.
 
 ## Directory Structure
 
