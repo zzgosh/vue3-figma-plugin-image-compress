@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { handleSingleFile, handleMultipleFiles } from './utils/fileHandler'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Switch, SwitchGroup, SwitchLabel } from '@headlessui/vue'
+import { handleSingleFile, handleMultipleFiles } from './utils/fileHandler'
 import { type CompressionLevel } from './utils/constants'
 
+const formats = { PNG: 'PNG', JPG: 'JPG', WEBP: 'WebP' }
+const scales = ['0.5x', '1x', '2x', '3x', '4x', '6x', '8x']
 const format = ref('PNG')
 const compressionLevel = ref<CompressionLevel>('medium')
 const exportScale = ref('1x')
@@ -12,6 +14,11 @@ const compressedSize = ref(0)
 const selectedCount = ref(0)
 const isExporting = ref(false)
 const disableSuffix = ref<boolean>(false)
+const rememberSettings = ref(false)
+const switches = [
+  { label: 'Disable Suffix', enabled: disableSuffix },
+  { label: 'Remember Settings', enabled: rememberSettings }
+]
 const exportWasCompressed = ref(false)
 
 const compressedElementIds = ref<string[]>([])
@@ -35,11 +42,43 @@ const getElementIds = (value: unknown): string[] => {
   return value.filter((id): id is string => typeof id === 'string')
 }
 
-const getCompressionLevel = (value: unknown): CompressionLevel => {
-  if (value === 'none' || value === 'light' || value === 'medium' || value === 'extreme') {
-    return value
+const isCompressionLevel = (value: unknown): value is CompressionLevel =>
+  value === 'none' || value === 'light' || value === 'medium' || value === 'extreme'
+
+const exportSettings = computed(() => ({
+  format: format.value,
+  compressionLevel: compressionLevel.value,
+  exportScale: exportScale.value,
+  disableSuffix: disableSuffix.value
+}))
+
+let settingsEdited = false
+let restoringSettings = false
+watch([rememberSettings, exportSettings], ([remember, settings], [wasRemembered]) => {
+  if (restoringSettings) return
+  settingsEdited = true
+  if (remember || wasRemembered) {
+    parent.postMessage({ pluginMessage: { type: 'save-settings', settings: remember ? settings : null } }, '*')
   }
-  return compressionLevel.value
+}, { flush: 'sync' })
+
+const restoreSettings = (settings: typeof exportSettings.value | undefined) => {
+  // Do not overwrite an edit made while clientStorage was reading.
+  if (settingsEdited || !settings) return
+  if (
+    !Object.keys(formats).includes(settings.format) ||
+    !isCompressionLevel(settings.compressionLevel) ||
+    !scales.includes(settings.exportScale) ||
+    typeof settings.disableSuffix !== 'boolean'
+  ) return
+
+  restoringSettings = true
+  format.value = settings.format
+  compressionLevel.value = settings.compressionLevel
+  exportScale.value = settings.exportScale
+  disableSuffix.value = settings.disableSuffix
+  rememberSettings.value = true
+  restoringSettings = false
 }
 
 const exportElements = async () => {
@@ -51,10 +90,7 @@ const exportElements = async () => {
       {
         pluginMessage: {
           type: 'export-elements',
-          format: format.value,
-          compressionLevel: compressionLevel.value,
-          exportScale: exportScale.value,
-          disableSuffix: disableSuffix.value
+          ...exportSettings.value
         }
       },
       '*'
@@ -69,10 +105,12 @@ onMounted(() => {
     const msg = event.data?.pluginMessage
     if (!msg || typeof msg.type !== 'string') return
 
-    if (msg.type === 'download') {
+    if (msg.type === 'settings-loaded') {
+      restoreSettings(msg.settings)
+    } else if (msg.type === 'download') {
       try {
         compressionStartTime.value = Date.now()
-        const activeCompressionLevel = getCompressionLevel(msg.compressionLevel)
+        const activeCompressionLevel = isCompressionLevel(msg.compressionLevel) ? msg.compressionLevel : compressionLevel.value
         const activeDisableSuffix = Boolean(msg.disableSuffix)
         let result
         if (msg.files.length === 1) {
@@ -108,6 +146,7 @@ onMounted(() => {
       }
     }
   }
+  parent.postMessage({ pluginMessage: { type: 'load-settings' } }, '*')
 })
 
 const areArraysEqual = (arr1: string[], arr2: string[]) => {
@@ -151,9 +190,7 @@ const getFileCountText = () => {
         v-model="format"
         class="flex-1 block rounded-md border-0 py-1.5 pl-3 pr-10 text-sm text-gray-950 ring-1 ring-inset ring-gray-300 focus:ring-2 focus:ring-indigo-600 sm:text-sm sm:leading-6"
       >
-        <option value="PNG">PNG</option>
-        <option value="JPG">JPG</option>
-        <option value="WEBP">WebP</option>
+        <option v-for="(label, value) in formats" :key="value" :value="value">{{ label }}</option>
       </select>
     </div>
 
@@ -178,31 +215,25 @@ const getFileCountText = () => {
         v-model="exportScale"
         class="flex-1 block rounded-md border-0 py-1.5 pl-3 pr-10 text-sm text-gray-950 ring-1 ring-inset ring-gray-300 focus:ring-2 focus:ring-indigo-600 sm:text-sm sm:leading-6"
       >
-        <option value="0.5x">0.5x</option>
-        <option value="1x">1x</option>
-        <option value="2x">2x</option>
-        <option value="3x">3x</option>
-        <option value="4x">4x</option>
-        <option value="6x">6x</option>
-        <option value="8x">8x</option>
+        <option v-for="scale in scales" :key="scale" :value="scale">{{ scale }}</option>
       </select>
     </div>
 
-    <SwitchGroup as="div" class="flex items-center justify-between mb-5">
+    <SwitchGroup v-for="item in switches" :key="item.label" as="div" class="flex items-center justify-between mb-5">
       <span class="flex flex-grow flex-col">
-        <SwitchLabel as="span" class="text-sm text-gray-500" passive>Disable Suffix</SwitchLabel>
+        <SwitchLabel as="span" class="text-sm text-gray-500" passive>{{ item.label }}</SwitchLabel>
       </span>
       <Switch
-        v-model="disableSuffix"
+        v-model="item.enabled.value"
         :class="[
-          disableSuffix ? 'bg-blue-500' : 'bg-gray-200',
+          item.enabled.value ? 'bg-blue-500' : 'bg-gray-200',
           'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out'
         ]"
       >
         <span
           aria-hidden="true"
           :class="[
-            disableSuffix ? 'translate-x-5' : 'translate-x-0',
+            item.enabled.value ? 'translate-x-5' : 'translate-x-0',
             'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out'
           ]"
         />
